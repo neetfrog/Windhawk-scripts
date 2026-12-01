@@ -3,7 +3,8 @@
 // @name            Lightroom Dark Dialogs & Menus
 // @description     Dark mode for Lightroom menus, menu bars, title bars and dialogs
 // @version         1.2.0
-// @author          you
+// @author          neetfrog
+// @github          https://github.com/neetfrog
 // @include         lightroom.exe
 // @compilerOptions -luxtheme -ldwmapi -lcomctl32 -lgdi32 -luser32
 // ==/WindhawkMod==
