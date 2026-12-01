@@ -2,6 +2,14 @@
 
 Custom `.wh.cpp` mods for [Windhawk](https://windhawk.net/).
 
+## Preview
+
+<p align="center">
+  <img src="https://i.ibb.co/FbyTvQbR/Lightroom-1-EBWjd-Tn-JT.png" alt="Windhawk Mod Preview 1" width="100%">
+  <br>
+  <img src="https://i.ibb.co/84YPZrmR/OBSHk-Zl-Cna.png" alt="Windhawk Mod Preview 2" width="100%">
+</p>
+
 ## How to Use a `.wh.cpp` Mod
 
 1. Install and open **Windhawk**.
@@ -12,6 +20,6 @@ Custom `.wh.cpp` mods for [Windhawk](https://windhawk.net/).
 
 ## Configuring & Updating Mods
 
-* **Settings:** Select the mod in Windhawk and open its **Settings** tab to adjust options.
-* **Updating:** Copy the updated `.wh.cpp` code into the mod editor, recompile, and exit editing mode.
-* **Removing:** Disable or delete the mod from Windhawk's **Mods** list.
+- **Settings:** Select the mod in Windhawk and open its **Settings** tab to adjust options.
+- **Updating:** Copy the updated `.wh.cpp` code into the mod editor, recompile, and exit editing mode.
+- **Removing:** Disable or delete the mod from Windhawk's **Mods** list.
