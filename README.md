@@ -5,9 +5,9 @@ Custom `.wh.cpp` mods for [Windhawk](https://windhawk.net/).
 ## Preview
 
 <p align="center">
-  <img src="https://i.ibb.co/FbyTvQbR/Lightroom-1-EBWjd-Tn-JT.png" alt="Windhawk Mod Preview 1" width="100%">
-  <br>
-  <img src="https://i.ibb.co/84YPZrmR/OBSHk-Zl-Cna.png" alt="Windhawk Mod Preview 2" width="100%">
+  <img src="./images/lightroom.jpg" width="100%" alt="Lightroom Preview">
+  <br><br>
+  <img src="./images/photoshop.jpg" width="100%" alt="OBS Preview">
 </p>
 
 ## How to Use a `.wh.cpp` Mod
