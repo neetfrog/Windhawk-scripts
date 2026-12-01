@@ -3,7 +3,7 @@
 // @name            Lightroom Classic Menu & Context Icons
 // @description     Adds distinct, high-visibility, relevant icons across File, Edit, Develop, Photo, Settings, Tools, View, Window, Help, and popup context menus in Adobe Lightroom Classic.
 // @version         1.5
-// @author          Custom
+// @author          neetfrog
 // @github          https://github.com/neetfrog
 // @include         Lightroom.exe
 // @compilerOptions -luser32 -lgdi32 -lshell32
