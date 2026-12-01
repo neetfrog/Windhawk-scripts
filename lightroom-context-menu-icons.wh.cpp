@@ -2,9 +2,9 @@
 // @id              lightroom-context-menu-icons
 // @name            Lightroom Classic Menu & Context Icons
 // @description     Adds distinct, high-visibility, relevant icons across File, Edit, Develop, Photo, Settings, Tools, View, Window, Help, and popup context menus in Adobe Lightroom Classic.
-// @version         1.3
+// @version         1.4
 // @author          Custom
-// @github          https://github.com/
+// @github          https://github.com/neetfrog
 // @include         Lightroom.exe
 // @compilerOptions -luser32 -lgdi32 -lshell32
 // ==/WindhawkMod==
@@ -920,6 +920,34 @@ IconKind ClassifyMenuLabel(const std::wstring& norm) {
         norm.find(L"about") != std::wstring::npos)
         return IconKind::Info;
 
+    // Broad context-menu coverage: Lightroom labels often differ slightly between modules.
+    if (norm.find(L"copy") != std::wstring::npos) return IconKind::Copy;
+    if (norm.find(L"paste") != std::wstring::npos) return IconKind::Paste;
+    if (norm.find(L"move") != std::wstring::npos || norm.find(L"relocate") != std::wstring::npos)
+        return IconKind::Folder;
+    if (norm.find(L"rename") != std::wstring::npos) return IconKind::Metadata;
+    if (norm.find(L"show in") != std::wstring::npos || norm.find(L"open in") != std::wstring::npos)
+        return IconKind::Folder;
+    if (norm.find(L"open") != std::wstring::npos) return IconKind::Folder;
+    if (norm.find(L"add") != std::wstring::npos) return IconKind::Collection;
+    if (norm.find(L"create") != std::wstring::npos || norm.find(L"new ") != std::wstring::npos)
+        return IconKind::Enhance;
+    if (norm.find(L"hide") != std::wstring::npos || norm.find(L"remove") != std::wstring::npos)
+        return IconKind::Remove;
+    if (norm.find(L"sort") != std::wstring::npos || norm.find(L"arrange") != std::wstring::npos)
+        return IconKind::Grid;
+    if (norm.find(L"rotate") != std::wstring::npos) return IconKind::Rotate;
+    if (norm.find(L"copy name") != std::wstring::npos || norm.find(L"filename") != std::wstring::npos)
+        return IconKind::Metadata;
+    if (norm.find(L"publish") != std::wstring::npos || norm.find(L"share") != std::wstring::npos)
+        return IconKind::Export;
+    if (norm.find(L"edit") != std::wstring::npos) return IconKind::Edit;
+    if (norm.find(L"select") != std::wstring::npos) return IconKind::SelectAll;
+    if (norm.find(L"view") != std::wstring::npos) return IconKind::View;
+    if (norm.find(L"search") != std::wstring::npos || norm.find(L"find") != std::wstring::npos)
+        return IconKind::Filter;
+    if (norm.find(L"update") != std::wstring::npos) return IconKind::Updates;
+
     return g_settings.enableFallbackIcon ? IconKind::Generic : static_cast<IconKind>(-1);
 }
 
@@ -983,8 +1011,14 @@ LRESULT CALLBACK CallWndProc_Hook(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode >= 0 && lParam) {
         auto* cwp = reinterpret_cast<const CWPSTRUCT*>(lParam);
         if (cwp->message == WM_INITMENUPOPUP) {
+            // Decorate the popup as it is opened, including dynamically populated submenus.
             DecorateMenu(reinterpret_cast<HMENU>(cwp->wParam));
-        } else if (cwp->message == WM_CREATE || cwp->message == WM_NCACTIVATE) {
+        } else if (cwp->message == WM_INITMENU) {
+            // Refresh the menu tree immediately before the menu system starts tracking it.
+            DecorateMenu(reinterpret_cast<HMENU>(cwp->wParam));
+            DecorateWindowMenuBar(cwp->hwnd);
+        } else if (cwp->message == WM_CREATE || cwp->message == WM_NCACTIVATE ||
+                   cwp->message == WM_ENTERMENULOOP) {
             DecorateWindowMenuBar(cwp->hwnd);
         }
     }
