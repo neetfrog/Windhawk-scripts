@@ -4,10 +4,15 @@ Custom `.wh.cpp` mods for [Windhawk](https://windhawk.net/).
 
 ## Preview
 
+lightroom-context-menu-icons.wh.cpp
+
 <p align="center">
   <img src="./images/lightroom.jpg" width="100%" alt="Lightroom Preview">
   <br><br>
-  <img src="./images/photoshop.jpg" width="100%" alt="OBS Preview">
+
+photoshop-context-menu-icons.wh.cpp
+  
+  <img src="./images/photoshop.jpg" width="100%" alt="Photoshop Preview">
 </p>
 
 ## How to Use a `.wh.cpp` Mod
