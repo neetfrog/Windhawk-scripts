@@ -3,7 +3,8 @@
 // @name            Photoshop Context Menu Icons
 // @description     Adds Fluent icons beside Photoshop context menu commands (safe TextOut method). High variety for File, Edit, Image, Layer, Filter and more.
 // @version         1.6.0
-// @author          Custom
+// @author          neetfrog
+// @github          https://github.com/neetfrog
 // @include         Photoshop.exe
 // @compilerOptions -lUser32 -lGdi32
 // ==/WindhawkMod==
