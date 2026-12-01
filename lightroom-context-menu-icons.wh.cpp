@@ -2,7 +2,7 @@
 // @id              lightroom-context-menu-icons
 // @name            Lightroom Classic Menu & Context Icons
 // @description     Adds distinct, high-visibility, relevant icons across File, Edit, Develop, Photo, Settings, Tools, View, Window, Help, and popup context menus in Adobe Lightroom Classic.
-// @version         1.4
+// @version         1.5
 // @author          Custom
 // @github          https://github.com/neetfrog
 // @include         Lightroom.exe
@@ -13,7 +13,7 @@
 /*
 # Lightroom Classic Menu & Context Icons
 
-Decorates top-level menus, dropdowns, submenus, and popup context menus inside `Lightroom.exe` with clear, high-contrast, item-specific icons.
+Decorates top-level menus, dropdowns, submenus, and popup context menus inside `Lightroom.exe` with clear, high-contrast, item-specific icons, including Transform/Rotate, Flags, Color Labels, and Background Options.
 */
 // ==/WindhawkModSettings==
 /*
@@ -215,6 +215,37 @@ void DrawStrokeLine(uint32_t* px, int w, int h, float x0, float y0, float x1, fl
     }
 }
 
+void DrawRectOutline(uint32_t* px, int w, int h, int x0, int y0, int x1, int y1,
+                     float thickness, uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
+    float fx0 = static_cast<float>(x0);
+    float fy0 = static_cast<float>(y0);
+    float fx1 = static_cast<float>(x1);
+    float fy1 = static_cast<float>(y1);
+    DrawStrokeLine(px, w, h, fx0, fy0, fx1, fy0, thickness, r, g, b, a);
+    DrawStrokeLine(px, w, h, fx1, fy0, fx1, fy1, thickness, r, g, b, a);
+    DrawStrokeLine(px, w, h, fx1, fy1, fx0, fy1, thickness, r, g, b, a);
+    DrawStrokeLine(px, w, h, fx0, fy1, fx0, fy0, thickness, r, g, b, a);
+}
+
+void DrawArc(uint32_t* px, int w, int h, float cx, float cy, float radius,
+             float startAngleDeg, float sweepAngleDeg, float thickness,
+             uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    int steps = std::max(16, static_cast<int>(std::ceil(std::abs(sweepAngleDeg) / 6.0f)));
+    float prevX = 0.0f, prevY = 0.0f;
+    for (int i = 0; i <= steps; ++i) {
+        float frac = static_cast<float>(i) / static_cast<float>(steps);
+        float ang = (startAngleDeg + sweepAngleDeg * frac) * kDegToRad;
+        float x = cx + std::cos(ang) * radius;
+        float y = cy + std::sin(ang) * radius;
+        if (i > 0) {
+            DrawStrokeLine(px, w, h, prevX, prevY, x, y, thickness, r, g, b, a);
+        }
+        prevX = x;
+        prevY = y;
+    }
+}
+
 void DrawCircleOutline(uint32_t* px, int w, int h, float cx, float cy, float radius,
                        float thickness, uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
     float halfT = thickness * 0.5f;
@@ -262,10 +293,20 @@ enum class IconKind {
     SelectFlagged, DeselectFlagged, Preferences, Watermark, IdentityPlate,
     // Develop & Settings menu
     Snapshot, Preset, PrevNext, Proof, Sync, WhiteBalance, AutoTone,
-    BlackWhite, HdrMode, Crop, Flip, Rotate, Orientation,
+    BlackWhite, HdrMode, Crop,
+    // Transform & Rotate submenu
+    Rotate, RotateLeft, RotateRight, Flip, FlipHorizontal, FlipVertical,
+    ResetOrientation, RestoreOrientation, Orientation,
     // Photo & Metadata
-    Reference, Lock, Folder, Merge, Enhance, Dng, Firefly, Flag, Star,
-    ColorLabel, Reset, Keyword, Stack, VirtualCopy, History, Metadata,
+    Reference, Lock, Folder, Merge, Enhance, Dng, Firefly,
+    // Flags submenu
+    Flag, FlagPick, FlagUnflagged, FlagReject,
+    Star,
+    // Color Labels submenu
+    ColorLabel, ColorRed, ColorYellow, ColorGreen, ColorBlue, ColorPurple, ColorNone,
+    // Background Options submenu
+    BackgroundOptions, BgWhite, BgLightGray, BgMediumGray, BgDarkGray, BgDarkerGray, BgBlack,
+    Reset, Keyword, Stack, VirtualCopy, History, Metadata,
     Transform, Email, Remove,
     // Tools menu
     RedEye, Masking, Upright, Eyedropper, TargetAdjust, Overlay,
@@ -392,7 +433,7 @@ HBITMAP BuildProceduralIcon(IconKind kind, int size) {
         }
         case IconKind::SelectFlagged: {
             DrawStrokeLine(px, size, size, pad + 2, pad, pad + 2, s - pad, stroke, 235, 235, 235);
-            FillRectPx(px, size, size, p + 3, p + 1, end, static_cast<int>(c + 1), 245, 95, 75);
+            FillRectPx(px, size, size, p + 3, p + 1, end, static_cast<int>(c + 1), 110, 220, 130);
             break;
         }
         case IconKind::DeselectFlagged: {
@@ -498,6 +539,51 @@ HBITMAP BuildProceduralIcon(IconKind kind, int size) {
             DrawStrokeLine(px, size, size, s - pad - 2, pad + 2, s - pad - 2, c, stroke * 0.8f, 125, 215, 165);
             break;
         }
+        case IconKind::RotateLeft: {
+            float r = s * 0.27f;
+            DrawArc(px, size, size, c, c, r, 0.0f, -265.0f, stroke * 0.9f, 115, 205, 255);
+            float tipX = c + r;
+            float tipY = c;
+            DrawStrokeLine(px, size, size, tipX, tipY, tipX - s * 0.16f, tipY - s * 0.12f, stroke * 0.9f, 115, 205, 255);
+            DrawStrokeLine(px, size, size, tipX, tipY, tipX + s * 0.13f, tipY - s * 0.15f, stroke * 0.9f, 115, 205, 255);
+            break;
+        }
+        case IconKind::RotateRight: {
+            float r = s * 0.27f;
+            DrawArc(px, size, size, c, c, r, 180.0f, 265.0f, stroke * 0.9f, 125, 230, 165);
+            float tipX = c - r;
+            float tipY = c;
+            DrawStrokeLine(px, size, size, tipX, tipY, tipX + s * 0.16f, tipY - s * 0.12f, stroke * 0.9f, 125, 230, 165);
+            DrawStrokeLine(px, size, size, tipX, tipY, tipX - s * 0.13f, tipY - s * 0.15f, stroke * 0.9f, 125, 230, 165);
+            break;
+        }
+        case IconKind::FlipHorizontal: {
+            DrawStrokeLine(px, size, size, c, pad, c, s - pad, stroke * 0.75f, 245, 195, 85);
+            DrawStrokeLine(px, size, size, pad + 1, c, c - 2, c, stroke * 0.9f, 125, 205, 255);
+            DrawStrokeLine(px, size, size, pad + 1, c, pad + s * 0.18f, c - s * 0.14f, stroke * 0.85f, 125, 205, 255);
+            DrawStrokeLine(px, size, size, pad + 1, c, pad + s * 0.18f, c + s * 0.14f, stroke * 0.85f, 125, 205, 255);
+            DrawStrokeLine(px, size, size, c + 2, c, s - pad - 1, c, stroke * 0.9f, 125, 205, 255);
+            DrawStrokeLine(px, size, size, s - pad - 1, c, s - pad - s * 0.18f, c - s * 0.14f, stroke * 0.85f, 125, 205, 255);
+            DrawStrokeLine(px, size, size, s - pad - 1, c, s - pad - s * 0.18f, c + s * 0.14f, stroke * 0.85f, 125, 205, 255);
+            break;
+        }
+        case IconKind::FlipVertical: {
+            DrawStrokeLine(px, size, size, pad, c, s - pad, c, stroke * 0.75f, 245, 195, 85);
+            DrawStrokeLine(px, size, size, c, pad + 1, c, c - 2, stroke * 0.9f, 125, 205, 255);
+            DrawStrokeLine(px, size, size, c, pad + 1, c - s * 0.14f, pad + s * 0.18f, stroke * 0.85f, 125, 205, 255);
+            DrawStrokeLine(px, size, size, c, pad + 1, c + s * 0.14f, pad + s * 0.18f, stroke * 0.85f, 125, 205, 255);
+            DrawStrokeLine(px, size, size, c, c + 2, c, s - pad - 1, stroke * 0.9f, 125, 205, 255);
+            DrawStrokeLine(px, size, size, c, s - pad - 1, c - s * 0.14f, s - pad - s * 0.18f, stroke * 0.85f, 125, 205, 255);
+            DrawStrokeLine(px, size, size, c, s - pad - 1, c + s * 0.14f, s - pad - s * 0.18f, stroke * 0.85f, 125, 205, 255);
+            break;
+        }
+        case IconKind::ResetOrientation:
+        case IconKind::RestoreOrientation: {
+            DrawCircleOutline(px, size, size, c, c, s * 0.27f, stroke * 0.85f, 145, 210, 250);
+            DrawStrokeLine(px, size, size, c, c - s * 0.14f, c, c + s * 0.14f, stroke * 0.85f, 245, 195, 85);
+            DrawStrokeLine(px, size, size, c - s * 0.14f, c, c + s * 0.14f, c, stroke * 0.85f, 245, 195, 85);
+            break;
+        }
         case IconKind::Flip:
         case IconKind::Rotate:
         case IconKind::Orientation: {
@@ -547,6 +633,24 @@ HBITMAP BuildProceduralIcon(IconKind kind, int size) {
             DrawStrokeLine(px, size, size, pad, c, s - pad, c, stroke * 0.8f, 215, 185, 255);
             break;
         }
+        case IconKind::FlagPick: {
+            DrawStrokeLine(px, size, size, pad + 2, pad, pad + 2, s - pad, stroke, 235, 235, 235);
+            FillRectPx(px, size, size, p + 3, p + 1, end, static_cast<int>(c + 1), 105, 225, 125);
+            break;
+        }
+        case IconKind::FlagUnflagged: {
+            DrawStrokeLine(px, size, size, pad + 2, pad, pad + 2, s - pad, stroke, 175, 180, 190);
+            DrawRectOutline(px, size, size, p + 3, p + 1, end, static_cast<int>(c + 1),
+                            stroke * 0.75f, 175, 180, 190);
+            break;
+        }
+        case IconKind::FlagReject: {
+            DrawStrokeLine(px, size, size, pad + 2, pad, pad + 2, s - pad, stroke, 235, 110, 100);
+            FillRectPx(px, size, size, p + 3, p + 1, end, static_cast<int>(c + 1), 240, 85, 75, 160);
+            DrawStrokeLine(px, size, size, c - s * 0.10f, pad + 2, c + s * 0.20f, c, stroke * 0.75f, 255, 240, 240);
+            DrawStrokeLine(px, size, size, c + s * 0.20f, pad + 2, c - s * 0.10f, c, stroke * 0.75f, 255, 240, 240);
+            break;
+        }
         case IconKind::Flag: {
             DrawStrokeLine(px, size, size, pad + 2, pad, pad + 2, s - pad, stroke, 230, 230, 230);
             FillRectPx(px, size, size, p + 3, p + 1, end, static_cast<int>(c + 1), 245, 95, 75);
@@ -558,12 +662,78 @@ HBITMAP BuildProceduralIcon(IconKind kind, int size) {
             DrawStrokeLine(px, size, size, pad, c, s - pad, c, stroke * 0.85f, 255, 205, 55);
             break;
         }
+        case IconKind::ColorRed: {
+            FillRectPx(px, size, size, p, p, end, end, 235, 75, 75);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.65f, 255, 180, 180);
+            break;
+        }
+        case IconKind::ColorYellow: {
+            FillRectPx(px, size, size, p, p, end, end, 245, 205, 65);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.65f, 255, 235, 165);
+            break;
+        }
+        case IconKind::ColorGreen: {
+            FillRectPx(px, size, size, p, p, end, end, 85, 205, 105);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.65f, 185, 245, 195);
+            break;
+        }
+        case IconKind::ColorBlue: {
+            FillRectPx(px, size, size, p, p, end, end, 85, 155, 245);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.65f, 185, 220, 255);
+            break;
+        }
+        case IconKind::ColorPurple: {
+            FillRectPx(px, size, size, p, p, end, end, 175, 105, 245);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.65f, 225, 190, 255);
+            break;
+        }
+        case IconKind::ColorNone: {
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.75f, 185, 190, 200);
+            DrawStrokeLine(px, size, size, pad + 1, s - pad - 1, s - pad - 1, pad + 1, stroke * 0.8f, 225, 100, 100);
+            break;
+        }
         case IconKind::ColorLabel: {
             int mid = static_cast<int>(c);
             FillRectPx(px, size, size, p, p, mid - 1, mid - 1, 240, 85, 85);
             FillRectPx(px, size, size, mid + 1, p, end, mid - 1, 95, 215, 105);
             FillRectPx(px, size, size, p, mid + 1, mid - 1, end, 95, 165, 250);
             FillRectPx(px, size, size, mid + 1, mid + 1, end, end, 245, 205, 70);
+            break;
+        }
+        case IconKind::BgWhite: {
+            FillRectPx(px, size, size, p, p, end, end, 245, 247, 250);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.7f, 130, 140, 150);
+            break;
+        }
+        case IconKind::BgLightGray: {
+            FillRectPx(px, size, size, p, p, end, end, 195, 199, 205);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.7f, 235, 238, 242);
+            break;
+        }
+        case IconKind::BgMediumGray: {
+            FillRectPx(px, size, size, p, p, end, end, 140, 144, 150);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.7f, 215, 220, 225);
+            break;
+        }
+        case IconKind::BgDarkGray: {
+            FillRectPx(px, size, size, p, p, end, end, 86, 90, 96);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.7f, 195, 200, 208);
+            break;
+        }
+        case IconKind::BgDarkerGray: {
+            FillRectPx(px, size, size, p, p, end, end, 52, 55, 60);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.7f, 185, 192, 202);
+            break;
+        }
+        case IconKind::BgBlack: {
+            FillRectPx(px, size, size, p, p, end, end, 18, 20, 24);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.7f, 190, 198, 210);
+            break;
+        }
+        case IconKind::BackgroundOptions: {
+            FillRectPx(px, size, size, p, p, end, end, 110, 115, 124);
+            DrawRectOutline(px, size, size, p, p, end, end, stroke * 0.75f, 215, 222, 232);
+            FillRectPx(px, size, size, p + 3, p + 3, end - 3, end - 3, 215, 220, 228);
             break;
         }
         case IconKind::Reset: {
@@ -800,6 +970,33 @@ IconKind ClassifyMenuLabel(const std::wstring& norm) {
     if (norm == L"window") return IconKind::Window;
     if (norm == L"help") return IconKind::Help;
 
+    // Exact / specific submenu items for Flags, Color Labels, Background Options, and Transform
+    if (norm == L"flagged") return IconKind::FlagPick;
+    if (norm == L"unflagged") return IconKind::FlagUnflagged;
+    if (norm == L"rejected") return IconKind::FlagReject;
+
+    if (norm == L"red") return IconKind::ColorRed;
+    if (norm == L"yellow") return IconKind::ColorYellow;
+    if (norm == L"green") return IconKind::ColorGreen;
+    if (norm == L"blue") return IconKind::ColorBlue;
+    if (norm == L"purple") return IconKind::ColorPurple;
+    if (norm == L"none") return IconKind::ColorNone;
+
+    if (norm == L"background options" || norm == L"background color") return IconKind::BackgroundOptions;
+    if (norm == L"white") return IconKind::BgWhite;
+    if (norm == L"light gray") return IconKind::BgLightGray;
+    if (norm == L"medium gray") return IconKind::BgMediumGray;
+    if (norm == L"dark gray") return IconKind::BgDarkGray;
+    if (norm == L"darker gray") return IconKind::BgDarkerGray;
+    if (norm == L"black") return IconKind::BgBlack;
+
+    if (norm.find(L"rotate left") != std::wstring::npos) return IconKind::RotateLeft;
+    if (norm.find(L"rotate right") != std::wstring::npos) return IconKind::RotateRight;
+    if (norm.find(L"flip horizontal") != std::wstring::npos) return IconKind::FlipHorizontal;
+    if (norm.find(L"flip vertical") != std::wstring::npos) return IconKind::FlipVertical;
+    if (norm.find(L"reset to camera orientation") != std::wstring::npos) return IconKind::ResetOrientation;
+    if (norm.find(L"restore orientation") != std::wstring::npos) return IconKind::RestoreOrientation;
+
     // File menu
     if (norm.find(L"catalog") != std::wstring::npos && norm.find(L"settings") == std::wstring::npos)
         return IconKind::Catalog;
@@ -865,6 +1062,7 @@ IconKind ClassifyMenuLabel(const std::wstring& norm) {
     if (norm.find(L"flag") != std::wstring::npos) return IconKind::Flag;
     if (norm.find(L"rating") != std::wstring::npos) return IconKind::Star;
     if (norm.find(L"color label") != std::wstring::npos) return IconKind::ColorLabel;
+    if (norm.find(L"background") != std::wstring::npos) return IconKind::BackgroundOptions;
     if (norm.find(L"reset") != std::wstring::npos) return IconKind::Reset;
     if (norm.find(L"keyword") != std::wstring::npos) return IconKind::Keyword;
     if (norm.find(L"virtual cop") != std::wstring::npos) return IconKind::VirtualCopy;
