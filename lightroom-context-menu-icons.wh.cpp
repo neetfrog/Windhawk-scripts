@@ -68,6 +68,7 @@ Decorates top-level menus, dropdowns, submenus, and popup context menus inside `
 
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <algorithm>
@@ -155,6 +156,7 @@ CallWndProc_t g_pfnCallWndProc = nullptr;
 // Cached bitmaps are retained for the Lightroom process lifetime because HMENU
 // items may continue to reference them after this mod is unloaded.
 std::unordered_map<std::wstring, HBITMAP> g_iconCache;
+std::unordered_set<HBITMAP> g_ownedBitmaps;
 CRITICAL_SECTION g_bitmapCs;
 HHOOK g_msgHook = nullptr;
 bool g_bitmapCsInitialized = false;
@@ -2309,6 +2311,8 @@ HBITMAP GetOrCreateMenuIcon(const std::wstring& normLabel, int size) {
     key += std::to_wstring(size);
     key.push_back(L'\n');
     key += g_settings.customIconsFolder;
+    key.push_back(L'\n');
+    key += g_settings.enableFallbackIcon ? L"1" : L"0";
 
     // Windows CRITICAL_SECTION objects are recursive; bitmap creation registers
     // its handles under this same lock.
@@ -2329,6 +2333,7 @@ HBITMAP GetOrCreateMenuIcon(const std::wstring& normLabel, int size) {
     }
 
     if (bitmap) {
+        g_ownedBitmaps.insert(bitmap);
         g_iconCache.emplace(std::move(key), bitmap);
     }
     LeaveCriticalSection(&g_bitmapCs);
@@ -2336,87 +2341,85 @@ HBITMAP GetOrCreateMenuIcon(const std::wstring& normLabel, int size) {
 }
 
 
-void DecorateMenu(HMENU hMenu) {
-
-    if (!hMenu || !IsMenu(hMenu)) {
-
-        return;
-
+bool IsOwnedMenuBitmap(HBITMAP bitmap) {
+    if (!bitmap || !g_bitmapCsInitialized) {
+        return false;
     }
 
-
-
-    int count = GetMenuItemCount(hMenu);
-
-    for (int i = 0; i < count; ++i) {
-
-        MENUITEMINFOW mii = {};
-
-        mii.cbSize = sizeof(mii);
-
-        mii.fMask = MIIM_FTYPE | MIIM_STRING | MIIM_BITMAP | MIIM_SUBMENU;
-
-
-
-        wchar_t textBuf[256] = {};
-
-        mii.dwTypeData = textBuf;
-
-        mii.cch = ARRAYSIZE(textBuf);
-
-
-
-        if (!GetMenuItemInfoW(hMenu, static_cast<UINT>(i), TRUE, &mii)) {
-
-            continue;
-
-        }
-
-
-
-        if (mii.fType & MFT_SEPARATOR) {
-
-            continue;
-
-        }
-
-
-
-        if (mii.hSubMenu) {
-
-            DecorateMenu(mii.hSubMenu);
-
-        }
-
-
-
-        // Preserve any bitmap already supplied by Lightroom or an owner-draw menu.
-        // Once this mod assigns an icon, subsequent menu openings skip this item.
-        if (mii.hbmpItem) {
-            continue;
-        }
-
-        std::wstring norm = NormalizeMenuLabel(textBuf);
-        HBITMAP hIconBmp = GetOrCreateMenuIcon(norm, g_settings.iconSize);
-
-        if (hIconBmp) {
-
-            MENUITEMINFOW updateInfo = {};
-
-            updateInfo.cbSize = sizeof(updateInfo);
-
-            updateInfo.fMask = MIIM_BITMAP;
-
-            updateInfo.hbmpItem = hIconBmp;
-
-            SetMenuItemInfoW(hMenu, static_cast<UINT>(i), TRUE, &updateInfo);
-
-        }
-
-    }
-
+    EnterCriticalSection(&g_bitmapCs);
+    const bool owned = g_ownedBitmaps.find(bitmap) != g_ownedBitmaps.end();
+    LeaveCriticalSection(&g_bitmapCs);
+    return owned;
 }
 
+void DecorateMenu(HMENU hMenu) {
+    if (!hMenu || !IsMenu(hMenu)) {
+        return;
+    }
+
+    const int count = GetMenuItemCount(hMenu);
+    if (count <= 0) {
+        return;
+    }
+
+    for (int i = 0; i < count; ++i) {
+        MENUITEMINFOW info = {};
+        info.cbSize = sizeof(info);
+        info.fMask = MIIM_FTYPE | MIIM_SUBMENU | MIIM_BITMAP;
+
+        if (!GetMenuItemInfoW(hMenu, static_cast<UINT>(i), TRUE, &info)) {
+            continue;
+        }
+
+        // Owner-draw items are rendered by Lightroom; injecting MIIM_BITMAP can
+        // conflict with its custom renderer. Separators have no icon slot.
+        if (info.fType & (MFT_SEPARATOR | MFT_OWNERDRAW)) {
+            continue;
+        }
+
+        if (info.hSubMenu) {
+            DecorateMenu(info.hSubMenu);
+        }
+
+        // Preserve application-supplied bitmaps. Replace only bitmaps created by
+        // this mod, allowing IconSize / CustomIconsFolder changes to take effect.
+        const bool currentBitmapIsOurs = IsOwnedMenuBitmap(info.hbmpItem);
+        if (info.hbmpItem && !currentBitmapIsOurs) {
+            continue;
+        }
+
+        MENUITEMINFOW textInfo = {};
+        textInfo.cbSize = sizeof(textInfo);
+        textInfo.fMask = MIIM_STRING;
+
+        // First query the exact length; fixed 256-character buffers silently
+        // truncated long localized labels and caused incorrect icon matching.
+        if (!GetMenuItemInfoW(hMenu, static_cast<UINT>(i), TRUE, &textInfo)) {
+            continue;
+        }
+
+        std::vector<wchar_t> textBuf(static_cast<size_t>(textInfo.cch) + 1, L'\0');
+        textInfo.dwTypeData = textBuf.data();
+        textInfo.cch = static_cast<UINT>(textBuf.size());
+
+        if (!GetMenuItemInfoW(hMenu, static_cast<UINT>(i), TRUE, &textInfo)) {
+            continue;
+        }
+
+        const std::wstring norm = NormalizeMenuLabel(textBuf.data());
+        HBITMAP iconBitmap = GetOrCreateMenuIcon(norm, g_settings.iconSize);
+
+        // A null bitmap also clears an obsolete bitmap from this mod when the
+        // fallback option is disabled or a custom icon is no longer available.
+        if (iconBitmap != info.hbmpItem) {
+            MENUITEMINFOW update = {};
+            update.cbSize = sizeof(update);
+            update.fMask = MIIM_BITMAP;
+            update.hbmpItem = iconBitmap;
+            SetMenuItemInfoW(hMenu, static_cast<UINT>(i), TRUE, &update);
+        }
+    }
+}
 
 
 void DecorateWindowMenuBar(HWND hWnd) {
@@ -2560,13 +2563,10 @@ void LoadSettings() {
 
 
     PCWSTR folder = Wh_GetStringSetting(L"CustomIconsFolder");
+    g_settings.customIconsFolder = folder ? folder : L"";
 
     if (folder) {
-
-        g_settings.customIconsFolder = folder;
-
         Wh_FreeStringSetting(folder);
-
     }
 
 }
@@ -2702,6 +2702,8 @@ void Wh_ModUninit() {
     if (g_bitmapCsInitialized) {
         EnterCriticalSection(&g_bitmapCs);
         g_iconCache.clear();
+        // Keep the ownership set and bitmap handles alive: HMENU items can still
+        // reference these handles after the mod is unloaded.
         LeaveCriticalSection(&g_bitmapCs);
 
         // Do not delete these HBITMAPs here: menu items can still reference them.
