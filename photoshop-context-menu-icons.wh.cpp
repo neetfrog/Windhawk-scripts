@@ -1,8 +1,9 @@
+
 // ==WindhawkMod==
 // @id              photoshop-context-menu-icons
 // @name            Photoshop Context Menu Icons
-// @description     Adds Fluent icons beside Photoshop context menu commands (safe TextOut method). High variety for File, Edit, Image, Layer, Filter and more.
-// @version         1.6.0
+// @description     Adds Segoe Fluent icons to Photoshop menus and context menus with optimized GDI rendering, DPI-aware sizing, and extensive command recognition.
+// @version         2.0.0
 // @author          neetfrog
 // @github          https://github.com/neetfrog
 // @include         Photoshop.exe
@@ -12,260 +13,122 @@
 #include <windows.h>
 #include <windhawk_api.h>
 #include <windhawk_utils.h>
-#include <string>
+
 #include <cwctype>
+#include <cstddef>
+#include <cstdint>
 
-thread_local int  g_menuDepth   = 0;
+// ============================================================
+// CONFIGURATION
+// ============================================================
+
+namespace Config {
+
+constexpr int ICON_SIZE = 13;
+constexpr int ICON_GAP = 5;
+
+constexpr bool ENABLE_FLUENT_FONT = true;
+constexpr bool ENABLE_DPI_SCALING = true;
+constexpr bool ENABLE_MEMORY_DC_FALLBACK = true;
+
+constexpr bool ENABLE_TEXT_OUT = true;
+constexpr bool ENABLE_EXT_TEXT_OUT = true;
+
+constexpr int MAX_CACHED_FONTS = 16;
+
+}
+
+// ============================================================
+// THREAD-LOCAL STATE
+// ============================================================
+
+thread_local int g_menuDepth = 0;
+thread_local int g_textHookDepth = 0;
 thread_local bool g_drawingIcon = false;
-HFONT             g_iconFont    = nullptr;
 
-decltype(&TrackPopupMenu)   TrackPopupMenu_Original   = nullptr;
-decltype(&TrackPopupMenuEx) TrackPopupMenuEx_Original = nullptr;
-decltype(&TextOutW)         TextOutW_Original         = nullptr;
-decltype(&ExtTextOutW)      ExtTextOutW_Original      = nullptr;
+// ============================================================
+// ORIGINAL FUNCTIONS
+// ============================================================
 
-bool IsMenuContext(HDC hdc) {
-    HWND hwnd = WindowFromDC(hdc);
-    if (hwnd) {
-        wchar_t cls[32] = {};
-        if (GetClassNameW(hwnd, cls, 32) && wcscmp(cls, L"#32768") == 0)
-            return true;
+decltype(&TrackPopupMenu)
+    TrackPopupMenu_Original = nullptr;
+
+decltype(&TrackPopupMenuEx)
+    TrackPopupMenuEx_Original = nullptr;
+
+decltype(&TextOutW)
+    TextOutW_Original = nullptr;
+
+decltype(&ExtTextOutW)
+    ExtTextOutW_Original = nullptr;
+
+// ============================================================
+// FONT CACHE
+// ============================================================
+
+struct IconFontEntry {
+    UINT dpi;
+    HFONT font;
+};
+
+static IconFontEntry g_iconFonts[Config::MAX_CACHED_FONTS] = {};
+static int g_iconFontCount = 0;
+
+static SRWLOCK g_fontLock = SRWLOCK_INIT;
+
+HFONT GetIconFont(HDC hdc) {
+
+    UINT dpi = 96;
+
+    if (Config::ENABLE_DPI_SCALING) {
+        int dcDpi = GetDeviceCaps(hdc, LOGPIXELSY);
+
+        if (dcDpi > 0)
+            dpi = static_cast<UINT>(dcDpi);
     }
-    return GetObjectType(hdc) == OBJ_MEMDC;
-}
 
-std::wstring NormalizeText(const wchar_t* text, int length) {
-    std::wstring result;
-    result.reserve(length);
-    for (int i = 0; i < length; i++)
-        result += (wchar_t)towlower(text[i]);
-    return result;
-}
+    AcquireSRWLockShared(&g_fontLock);
 
-wchar_t GetCommandIcon(const std::wstring& text) {
-    auto contains = [&](const wchar_t* w) {
-        return text.find(w) != std::wstring::npos;
-    };
+    for (int i = 0; i < g_iconFontCount; i++) {
+        if (g_iconFonts[i].dpi == dpi) {
+            HFONT font = g_iconFonts[i].font;
+            ReleaseSRWLockShared(&g_fontLock);
+            return font;
+        }
+    }
 
-    // ==================== FILE MENU ====================
-    if (contains(L"new..."))                         return 0xE710; // Add / New
-    if (contains(L"open as smart object"))           return 0xE8A5; // Smart Object
-    if (contains(L"open as") || contains(L"open...")) return 0xE8E5; // Open
-    if (contains(L"browse in bridge") || contains(L"browse")) return 0xE8B7; // Folder / Browse
-    if (contains(L"open recent"))                    return 0xE81C; // Recent / History-ish
-    if (contains(L"close and go to bridge"))          return 0xE8B7;
-    if (contains(L"close all") || contains(L"close others") || contains(L"close")) return 0xE711; // Cancel / Close
-    if (contains(L"save a copy") || contains(L"save as") || contains(L"save")) return 0xE74E; // Save
-    if (contains(L"revert"))                         return 0xE72C; // Refresh / Revert
-    if (contains(L"export as") || contains(L"quick export") || contains(L"export")) return 0xEDE1; // Export
-    if (contains(L"search adobe stock") || contains(L"search adobe express") || contains(L"search adobe")) return 0xE721; // Search
-    if (contains(L"place embedded") || contains(L"place linked") || contains(L"place")) return 0xE8E5; // Open/Place
-    if (contains(L"package"))                        return 0xE7B8; // Package
-    if (contains(L"automate"))                       return 0xE9F3; // Process
-    if (contains(L"scripts"))                        return 0xE943; // Code / Script feel
-    if (contains(L"import"))                         return 0xE8E5;
-    if (contains(L"file info"))                      return 0xE946; // Info
-    if (contains(L"print one copy") || contains(L"print")) return 0xE749; // Print
-    if (contains(L"exit"))                           return 0xE7E8; // Power / Exit
+    ReleaseSRWLockShared(&g_fontLock);
 
-    // ==================== EDIT MENU ====================
-    if (contains(L"undo") || contains(L"step backward") || contains(L"toggle last state")) return 0xE7A7;
-    if (contains(L"redo") || contains(L"step forward")) return 0xE7A6;
-    if (contains(L"fade"))                           return 0xE790;
-    if (contains(L"cut"))                            return 0xE8C6;
-    if (contains(L"copy merged") || contains(L"copy css") || contains(L"copy svg") || contains(L"copy")) return 0xE8C8;
-    if (contains(L"paste special") || contains(L"paste in place") || contains(L"paste into") || contains(L"paste outside") || contains(L"paste")) return 0xE77F;
-    if (contains(L"clear") || contains(L"delete") || contains(L"remove")) return 0xE74D;
+    AcquireSRWLockExclusive(&g_fontLock);
 
-    if (contains(L"check spelling") || contains(L"find and replace") || contains(L"search") || contains(L"find") || contains(L"replace")) return 0xE721;
+    // Check again after acquiring exclusive access.
 
-    if (contains(L"content-aware fill") || contains(L"content aware fill") || contains(L"fill")) return 0xE790;
-    if (contains(L"stroke"))                         return 0xE76B;
-    if (contains(L"prompt to edit") || contains(L"generative fill") || contains(L"generate image") ||
-        contains(L"generative recompose") || contains(L"generative") || contains(L"content-aware") ||
-        contains(L"content aware") || contains(L"reflection removal")) return 0xE71C; // Filter / Magic
+    for (int i = 0; i < g_iconFontCount; i++) {
+        if (g_iconFonts[i].dpi == dpi) {
+            HFONT font = g_iconFonts[i].font;
+            ReleaseSRWLockExclusive(&g_fontLock);
+            return font;
+        }
+    }
 
-    if (contains(L"content-aware scale") || contains(L"puppet warp") || contains(L"perspective warp") ||
-        contains(L"free transform") || contains(L"transform") || contains(L"warp") ||
-        contains(L"distort") || contains(L"skew") || contains(L"perspective")) return 0xE7F4;
-    if (contains(L"rotate object") || contains(L"rotate 180") || contains(L"rotate 90") || contains(L"rotate")) return 0xE7AD;
-    if (contains(L"flip horizontal") || contains(L"flip vertical") || contains(L"flip")) return 0xE8AB;
+    int fontHeight = Config::ENABLE_DPI_SCALING
+        ? MulDiv(Config::ICON_SIZE, dpi, 96)
+        : Config::ICON_SIZE;
 
-    if (contains(L"auto-align") || contains(L"auto-blend") || contains(L"align") || contains(L"distribute")) return 0xE8E3;
-    if (contains(L"sky replacement"))                return 0xE71C;
+    if (fontHeight < 8)
+        fontHeight = 8;
 
-    if (contains(L"define brush") || contains(L"define pattern") || contains(L"define custom") || contains(L"define")) return 0xE70F;
-    if (contains(L"purge"))                          return 0xE74D;
-    if (contains(L"adobe pdf presets") || contains(L"presets") || contains(L"preset")) return 0xE8B7;
-    if (contains(L"remote connections"))             return 0xE71B; // Link
-    if (contains(L"color settings") || contains(L"opencolorio") || contains(L"assign profile") ||
-        contains(L"convert to profile") || contains(L"keyboard shortcuts") || contains(L"preferences") ||
-        contains(L"settings")) return 0xE713;
+    HFONT font = nullptr;
 
-    // ==================== IMAGE MENU ====================
-    if (contains(L"mode"))                           return 0xE790;
-    if (contains(L"adjustments") || contains(L"auto tone") || contains(L"auto contrast") ||
-        contains(L"auto color") || contains(L"levels") || contains(L"curves") ||
-        contains(L"hue/saturation") || contains(L"color balance") || contains(L"black & white") ||
-        contains(L"photo filter") || contains(L"channel mixer") || contains(L"color lookup") ||
-        contains(L"invert") || contains(L"posterize") || contains(L"threshold") ||
-        contains(L"gradient map") || contains(L"selective color") || contains(L"brightness/contrast") ||
-        contains(L"exposure") || contains(L"vibrance")) return 0xE790;
+    if (Config::ENABLE_FLUENT_FONT) {
 
-    if (contains(L"generative upscale") || contains(L"image size") || contains(L"canvas size") || contains(L"resize")) return 0xE71E;
-    if (contains(L"image rotation"))                 return 0xE7AD;
-    if (contains(L"crop") || contains(L"trim"))      return 0xE7A8;
-    if (contains(L"reveal all"))                     return 0xE7B3;
-    if (contains(L"duplicate"))                      return 0xE8C8;
-    if (contains(L"apply image") || contains(L"calculations") || contains(L"variables") ||
-        contains(L"apply data set") || contains(L"trap") || contains(L"analysis")) return 0xE9F3; // Process
-
-    // ==================== LAYER MENU ====================
-    if (contains(L"new fill layer") || contains(L"new adjustment layer") || contains(L"new relight") ||
-        contains(L"new layer") || contains(L"new group") || contains(L"new ") || contains(L"create") ||
-        contains(L"add layer") || contains(L"add group")) return 0xE710;
-
-    if (contains(L"copy css") || contains(L"copy svg")) return 0xE8C8;
-    if (contains(L"duplicate layer") || contains(L"duplicate group") || contains(L"duplicate")) return 0xE8C8;
-    if (contains(L"delete"))                         return 0xE74D;
-    if (contains(L"quick export") || contains(L"export as") || contains(L"export")) return 0xEDE1;
-    if (contains(L"rename"))                         return 0xE8AC;
-    if (contains(L"layer style") || contains(L"blending options") || contains(L"blending") ||
-        contains(L"drop shadow") || contains(L"inner shadow") || contains(L"outer glow") ||
-        contains(L"inner glow") || contains(L"bevel") || contains(L"satin") ||
-        contains(L"color overlay") || contains(L"gradient overlay") || contains(L"pattern overlay") ||
-        contains(L"clear layer style") || contains(L"copy layer style") || contains(L"paste layer style") ||
-        contains(L"scale effects") || contains(L"global light")) return 0xE794;
-
-    if (contains(L"smart filter") || contains(L"convert for smart filters") || contains(L"convert to smart")) return 0xE8A5;
-    if (contains(L"harmonize") || contains(L"layer content options")) return 0xE713;
-
-    // Masks
-    if (contains(L"layer mask") || contains(L"vector mask") || contains(L"clipping mask") ||
-        contains(L"create clipping") || contains(L"release clipping") || contains(L"add mask") ||
-        contains(L"delete mask") || contains(L"apply mask") || contains(L"disable mask") ||
-        contains(L"enable mask") || contains(L"link mask") || contains(L"unlink mask") ||
-        contains(L"mask all") || contains(L"mask") || contains(L"reveal all") || contains(L"hide all")) return 0xE71C;
-
-    if (contains(L"smart objects") || contains(L"smart object") || contains(L"edit contents") ||
-        contains(L"replace contents") || contains(L"export contents") || contains(L"embed") ||
-        contains(L"linked smart") || contains(L"update modified") || contains(L"relink")) return 0xE8A5;
-    if (contains(L"video layers") || contains(L"video")) return 0xE714;
-    if (contains(L"rasterize"))                      return 0xE8A5;
-    if (contains(L"new layer based slice"))          return 0xE7C3; // Page / Slice-ish
-
-    if (contains(L"group layers") || contains(L"group") || contains(L"new group from")) return 0xE8B8;
-    if (contains(L"ungroup") || contains(L"ungroup layers")) return 0xE8B7;
-    if (contains(L"hide layers") || contains(L"hide")) return 0xED1A;
-    if (contains(L"show") || contains(L"reveal") || contains(L"show all") || contains(L"show layers")) return 0xE7B3;
-
-    if (contains(L"bring to front") || contains(L"bring forward") || contains(L"bring to front of")) return 0xE74A;
-    if (contains(L"send to back") || contains(L"send backward") || contains(L"send to back of")) return 0xE74B;
-    if (contains(L"arrange") || contains(L"reverse") || contains(L"combine shapes")) return 0xE8CB;
-
-    if (contains(L"align") || contains(L"distribute")) return 0xE8E3;
-    if (contains(L"lock layers") || contains(L"lock all") || contains(L"lock position") ||
-        contains(L"lock transparency") || contains(L"lock image") || contains(L"lock")) return 0xE72E;
-    if (contains(L"unlock"))                         return 0xE785;
-    if (contains(L"link layers") || contains(L"link") || contains(L"unlink") || contains(L"select linked")) return 0xE71B;
-
-    if (contains(L"merge down") || contains(L"merge visible") || contains(L"merge layers") ||
-        contains(L"merge group") || contains(L"merge") || contains(L"flatten")) return 0xE8E2;
-    if (contains(L"matting"))                        return 0xE71C;
-
-    // ==================== FILTER MENU (from previous) ====================
-    if (contains(L"last filter"))                    return 0xE71C;
-    if (contains(L"convert for smart filters") || contains(L"smart filter")) return 0xE8A5;
-    if (contains(L"neural filters") || contains(L"neural")) return 0xE794;
-    if (contains(L"filter gallery"))                 return 0xE71D;
-    if (contains(L"adaptive wide angle"))            return 0xE7F4;
-    if (contains(L"camera raw filter") || contains(L"camera raw")) return 0xE722;
-    if (contains(L"ai denoise") || contains(L"denoise")) return 0xE71C;
-    if (contains(L"ai sharpen"))                     return 0xE7A1;
-    if (contains(L"lens correction"))                return 0xE722;
-    if (contains(L"liquify"))                        return 0xE7F4;
-    if (contains(L"vanishing point"))                return 0xE7F4;
-
-    if (contains(L"blur gallery") || contains(L"blur")) return 0xEABE; // PortraitBlur
-    if (contains(L"sharpen"))                        return 0xE7A1;
-    if (contains(L"noise"))                          return 0xE790;
-    if (contains(L"pixelate"))                       return 0xE8A5;
-    if (contains(L"render"))                         return 0xE714;
-    if (contains(L"stylize"))                        return 0xE794;
-    if (contains(L"video"))                          return 0xE714;
-    if (contains(L"other"))                          return 0xE712;
-    if (contains(L"distort"))                        return 0xE7F4;
-
-    if (contains(L"filter") || contains(L"effects") ||
-        contains(L"artistic") || contains(L"brush strokes") || contains(L"sketch") ||
-        contains(L"texture")) return 0xE71C;
-
-    // ==================== COMMON / FALLBACKS ====================
-    if (contains(L"select all") || contains(L"select similar") || contains(L"select linked") ||
-        contains(L"reselect") || contains(L"load selection") || contains(L"save selection") ||
-        contains(L"make selection") || contains(L"selection from") || contains(L"load as selection") ||
-        contains(L"grow") || contains(L"similar") || contains(L"transform selection") || contains(L"select")) return 0xE8B3;
-    if (contains(L"deselect") || contains(L"deselect layers")) return 0xE8D7;
-    if (contains(L"inverse") || contains(L"invert selection")) return 0xE8AB;
-    if (contains(L"refine edge") || contains(L"select and mask") || contains(L"modify") ||
-        contains(L"feather") || contains(L"expand") || contains(L"contract") || contains(L"border")) return 0xE71C;
-
-    if (contains(L"zoom in"))                        return 0xE8A3;
-    if (contains(L"zoom out"))                       return 0xE71F;
-    if (contains(L"zoom to") || contains(L"fit on screen") || contains(L"actual pixels") ||
-        contains(L"print size") || contains(L"zoom")) return 0xE71E;
-    if (contains(L"hand") || contains(L"pan"))       return 0xE7C9;
-    if (contains(L"rulers") || contains(L"guides") || contains(L"grid") || contains(L"snap") ||
-        contains(L"snap to") || contains(L"lock guides") || contains(L"clear guides") ||
-        contains(L"new guide") || contains(L"new guide layout")) return 0xE8B8;
-    if (contains(L"fullscreen") || contains(L"screen mode") || contains(L"standard screen") ||
-        contains(L"full screen")) return 0xE740;
-    if (contains(L"extras") || contains(L"show extras") || contains(L"hide extras")) return 0xE7B3;
-
-    if (contains(L"edit type") || contains(L"convert to shape") || contains(L"create work path") ||
-        contains(L"horizontal") || contains(L"vertical") || contains(L"anti-alias") ||
-        contains(L"faux bold") || contains(L"faux italic") || contains(L"all caps") ||
-        contains(L"small caps") || contains(L"superscript") || contains(L"subscript") ||
-        contains(L"underline") || contains(L"strikethrough") || contains(L"type") ||
-        contains(L"text") || contains(L"font") || contains(L"character") || contains(L"paragraph")) return 0xE8D2;
-
-    if (contains(L"make selection") || contains(L"fill path") || contains(L"stroke path") ||
-        contains(L"clipping path") || contains(L"delete path") || contains(L"duplicate path") ||
-        contains(L"path") || contains(L"shape") || contains(L"vector") || contains(L"anchor") ||
-        contains(L"convert point") || contains(L"combine shapes") || contains(L"subtract") ||
-        contains(L"intersect") || contains(L"exclude")) return 0xE76B;
-
-    if (contains(L"label") || contains(L"color") || contains(L"no color") ||
-        contains(L"red") || contains(L"orange") || contains(L"yellow") ||
-        contains(L"green") || contains(L"blue") || contains(L"violet") ||
-        contains(L"gray") || contains(L"none")) return 0xE790;
-
-    if (contains(L"edit"))                           return 0xE70F;
-    if (contains(L"options") || contains(L"panel options") || contains(L"thumbnail")) return 0xE713;
-    if (contains(L"help") || contains(L"about") || contains(L"system info")) return 0xE897;
-    if (contains(L"share") || contains(L"send to"))  return 0xE72D;
-    if (contains(L"refresh") || contains(L"update")) return 0xE72C;
-    if (contains(L"more") || contains(L"..."))       return 0xE712;
-
-    return 0;
-}
-
-void DrawCommandIcon(HDC hdc, int x, int y, const wchar_t* text, int length) {
-    if (!hdc || !text || length <= 0 || g_drawingIcon || g_menuDepth <= 0)
-        return;
-    if (!IsMenuContext(hdc))
-        return;
-
-    std::wstring normalized = NormalizeText(text, length);
-    wchar_t glyph = GetCommandIcon(normalized);
-    if (!glyph)
-        return;
-
-    if (!g_iconFont) {
-        g_iconFont = CreateFontW(
-            -13,
-            0, 0, 0, FW_NORMAL,
-            FALSE, FALSE, FALSE,
+        font = CreateFontW(
+            -fontHeight,
+            0, 0, 0,
+            FW_NORMAL,
+            FALSE,
+            FALSE,
+            FALSE,
             DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS,
@@ -274,76 +137,1236 @@ void DrawCommandIcon(HDC hdc, int x, int y, const wchar_t* text, int length) {
             L"Segoe Fluent Icons"
         );
     }
-    if (!g_iconFont)
+
+    // Fallback for older Windows versions.
+
+    if (!font) {
+        font = CreateFontW(
+            -fontHeight,
+            0, 0, 0,
+            FW_NORMAL,
+            FALSE,
+            FALSE,
+            FALSE,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE,
+            L"Segoe MDL2 Assets"
+        );
+    }
+
+    // Final fallback.
+
+    if (!font) {
+        font = CreateFontW(
+            -fontHeight,
+            0, 0, 0,
+            FW_NORMAL,
+            FALSE,
+            FALSE,
+            FALSE,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_DONTCARE,
+            L"Segoe UI Symbol"
+        );
+    }
+
+    if (!font) {
+        ReleaseSRWLockExclusive(&g_fontLock);
+        return nullptr;
+    }
+
+    if (g_iconFontCount < Config::MAX_CACHED_FONTS) {
+
+        g_iconFonts[g_iconFontCount].dpi = dpi;
+        g_iconFonts[g_iconFontCount].font = font;
+
+        g_iconFontCount++;
+
+        ReleaseSRWLockExclusive(&g_fontLock);
+
+        return font;
+    }
+
+    // Cache full: reuse the closest existing DPI font.
+
+    int bestIndex = 0;
+    UINT bestDifference = UINT_MAX;
+
+    for (int i = 0; i < g_iconFontCount; i++) {
+
+        UINT difference = g_iconFonts[i].dpi > dpi
+            ? g_iconFonts[i].dpi - dpi
+            : dpi - g_iconFonts[i].dpi;
+
+        if (difference < bestDifference) {
+            bestDifference = difference;
+            bestIndex = i;
+        }
+    }
+
+    DeleteObject(font);
+
+    font = g_iconFonts[bestIndex].font;
+
+    ReleaseSRWLockExclusive(&g_fontLock);
+
+    return font;
+}
+
+void DestroyIconFonts() {
+
+    AcquireSRWLockExclusive(&g_fontLock);
+
+    for (int i = 0; i < g_iconFontCount; i++) {
+
+        if (g_iconFonts[i].font)
+            DeleteObject(g_iconFonts[i].font);
+
+        g_iconFonts[i].font = nullptr;
+        g_iconFonts[i].dpi = 0;
+    }
+
+    g_iconFontCount = 0;
+
+    ReleaseSRWLockExclusive(&g_fontLock);
+}
+
+// ============================================================
+// RAII GUARDS
+// ============================================================
+
+struct MenuDepthGuard {
+
+    MenuDepthGuard() {
+        ++g_menuDepth;
+    }
+
+    ~MenuDepthGuard() {
+        if (g_menuDepth > 0)
+            --g_menuDepth;
+    }
+};
+
+struct TextHookGuard {
+
+    bool outer;
+
+    TextHookGuard()
+        : outer(g_textHookDepth == 0) {
+        ++g_textHookDepth;
+    }
+
+    ~TextHookGuard() {
+        if (g_textHookDepth > 0)
+            --g_textHookDepth;
+    }
+};
+
+struct DrawingGuard {
+
+    bool previous;
+
+    DrawingGuard()
+        : previous(g_drawingIcon) {
+        g_drawingIcon = true;
+    }
+
+    ~DrawingGuard() {
+        g_drawingIcon = previous;
+    }
+};
+
+// ============================================================
+// MENU DETECTION
+// ============================================================
+
+bool IsMenuContext(HDC hdc) {
+
+    if (!hdc || g_menuDepth <= 0)
+        return false;
+
+    HWND hwnd = WindowFromDC(hdc);
+
+    if (hwnd) {
+
+        wchar_t className[64] = {};
+
+        if (GetClassNameW(
+                hwnd,
+                className,
+                static_cast<int>(_countof(className)))) {
+
+            if (wcscmp(className, L"#32768") == 0)
+                return true;
+        }
+
+        // Do not mistake ordinary application windows
+        // for popup menu windows.
+
+        return false;
+    }
+
+    if (Config::ENABLE_MEMORY_DC_FALLBACK) {
+        return GetObjectType(hdc) == OBJ_MEMDC;
+    }
+
+    return false;
+}
+
+// ============================================================
+// FAST TEXT MATCHING
+// ============================================================
+
+bool IsWordCharacter(wchar_t ch) {
+
+    return iswalnum(ch) != 0 || ch == L'_';
+}
+
+bool EqualIgnoreCase(wchar_t a, wchar_t b) {
+
+    return towlower(a) == towlower(b);
+}
+
+bool ContainsText(
+    const wchar_t* text,
+    int length,
+    const wchar_t* keyword,
+    bool wholeWord = false
+) {
+
+    if (!text || !keyword || length <= 0)
+        return false;
+
+    int keywordLength = 0;
+
+    while (keyword[keywordLength])
+        ++keywordLength;
+
+    if (keywordLength <= 0 || keywordLength > length)
+        return false;
+
+    for (int i = 0; i <= length - keywordLength; i++) {
+
+        if (!EqualIgnoreCase(text[i], keyword[0]))
+            continue;
+
+        int j = 1;
+
+        while (j < keywordLength &&
+               EqualIgnoreCase(text[i + j], keyword[j])) {
+            ++j;
+        }
+
+        if (j != keywordLength)
+            continue;
+
+        if (wholeWord) {
+
+            bool leftBoundary =
+                i == 0 || !IsWordCharacter(text[i - 1]);
+
+            bool rightBoundary =
+                i + keywordLength >= length ||
+                !IsWordCharacter(text[i + keywordLength]);
+
+            if (!leftBoundary || !rightBoundary)
+                continue;
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
+// ============================================================
+// ICON RULE DATABASE
+// ============================================================
+
+struct IconRule {
+    const wchar_t* keyword;
+    wchar_t icon;
+    bool wholeWord;
+};
+
+#define RULE(k, i)       {L##k, static_cast<wchar_t>(i), false}
+#define WORD_RULE(k, i)  {L##k, static_cast<wchar_t>(i), true}
+
+wchar_t GetCommandIcon(
+    const wchar_t* text,
+    int length
+) {
+
+    if (!text || length <= 0)
+        return 0;
+
+    static constexpr IconRule rules[] = {
+
+        // ====================================================
+        // FILE - SPECIFIC COMMANDS
+        // ====================================================
+
+        RULE("open as smart object", 0xE8A5),
+        RULE("close and go to bridge", 0xE8B7),
+        RULE("browse in bridge", 0xE8B7),
+        RULE("open recent", 0xE81C),
+        RULE("save a copy", 0xE74E),
+        RULE("save as", 0xE74E),
+        RULE("quick export", 0xEDE1),
+        RULE("export as", 0xEDE1),
+        RULE("search adobe stock", 0xE721),
+        RULE("search adobe express", 0xE721),
+        RULE("search adobe", 0xE721),
+        RULE("place embedded", 0xE8E5),
+        RULE("place linked", 0xE8E5),
+        RULE("print one copy", 0xE749),
+        RULE("file info", 0xE946),
+        RULE("close all", 0xE711),
+        RULE("close others", 0xE711),
+        RULE("new...", 0xE710),
+        RULE("open...", 0xE8E5),
+
+        // ====================================================
+        // FILE - GENERAL COMMANDS
+        // ====================================================
+
+        WORD_RULE("browse", 0xE8B7),
+        WORD_RULE("place", 0xE8E5),
+        WORD_RULE("package", 0xE7B8),
+        WORD_RULE("automate", 0xE9F3),
+        WORD_RULE("scripts", 0xE943),
+        WORD_RULE("import", 0xE8E5),
+        WORD_RULE("export", 0xEDE1),
+        WORD_RULE("save", 0xE74E),
+        WORD_RULE("open", 0xE8E5),
+        WORD_RULE("close", 0xE711),
+        WORD_RULE("revert", 0xE72C),
+        WORD_RULE("print", 0xE749),
+        WORD_RULE("exit", 0xE7E8),
+        WORD_RULE("new", 0xE710),
+
+        // ====================================================
+        // EDIT - HISTORY
+        // ====================================================
+
+        RULE("toggle last state", 0xE7A7),
+        RULE("step backward", 0xE7A7),
+        RULE("step forward", 0xE7A6),
+        WORD_RULE("undo", 0xE7A7),
+        WORD_RULE("redo", 0xE7A6),
+
+        // ====================================================
+        // EDIT - CLIPBOARD
+        // ====================================================
+
+        RULE("copy merged", 0xE8C8),
+        RULE("copy css", 0xE8C8),
+        RULE("copy svg", 0xE8C8),
+        RULE("paste special", 0xE77F),
+        RULE("paste in place", 0xE77F),
+        RULE("paste into", 0xE77F),
+        RULE("paste outside", 0xE77F),
+        WORD_RULE("cut", 0xE8C6),
+        WORD_RULE("copy", 0xE8C8),
+        WORD_RULE("paste", 0xE77F),
+
+        // ====================================================
+        // EDIT - OPERATIONS
+        // ====================================================
+
+        RULE("generative recompose", 0xE71C),
+        RULE("reflection removal", 0xE71C),
+        RULE("prompt to edit", 0xE71C),
+        RULE("generative fill", 0xE71C),
+        RULE("generate image", 0xE71C),
+        RULE("content-aware fill", 0xE790),
+        RULE("content aware fill", 0xE790),
+        RULE("content-aware scale", 0xE7F4),
+        RULE("free transform", 0xE7F4),
+        RULE("puppet warp", 0xE7F4),
+        RULE("perspective warp", 0xE7F4),
+        RULE("rotate object", 0xE7AD),
+        RULE("rotate 180", 0xE7AD),
+        RULE("rotate 90", 0xE7AD),
+        RULE("flip horizontal", 0xE8AB),
+        RULE("flip vertical", 0xE8AB),
+        RULE("fade", 0xE790),
+        WORD_RULE("fill", 0xE790),
+        WORD_RULE("stroke", 0xE76B),
+        WORD_RULE("transform", 0xE7F4),
+        WORD_RULE("rotate", 0xE7AD),
+        WORD_RULE("flip", 0xE8AB),
+        WORD_RULE("warp", 0xE7F4),
+        WORD_RULE("distort", 0xE7F4),
+        WORD_RULE("skew", 0xE7F4),
+
+        // ====================================================
+        // EDIT - SEARCH AND SETTINGS
+        // ====================================================
+
+        RULE("find and replace", 0xE721),
+        RULE("check spelling", 0xE721),
+        WORD_RULE("replace", 0xE721),
+        WORD_RULE("search", 0xE721),
+        WORD_RULE("find", 0xE721),
+
+        RULE("keyboard shortcuts", 0xE713),
+        RULE("color settings", 0xE713),
+        RULE("assign profile", 0xE713),
+        RULE("convert to profile", 0xE713),
+        RULE("remote connections", 0xE71B),
+        WORD_RULE("preferences", 0xE713),
+        WORD_RULE("settings", 0xE713),
+        WORD_RULE("purge", 0xE74D),
+
+        // ====================================================
+        // IMAGE - ADJUSTMENTS
+        // ====================================================
+
+        RULE("brightness/contrast", 0xE790),
+        RULE("hue/saturation", 0xE790),
+        RULE("color balance", 0xE790),
+        RULE("black & white", 0xE790),
+        RULE("photo filter", 0xE790),
+        RULE("channel mixer", 0xE790),
+        RULE("color lookup", 0xE790),
+        RULE("gradient map", 0xE790),
+        RULE("selective color", 0xE790),
+        RULE("auto contrast", 0xE790),
+        RULE("auto tone", 0xE790),
+        RULE("auto color", 0xE790),
+        RULE("content-aware", 0xE790),
+        WORD_RULE("adjustments", 0xE790),
+        WORD_RULE("levels", 0xE790),
+        WORD_RULE("curves", 0xE790),
+        WORD_RULE("exposure", 0xE790),
+        WORD_RULE("vibrance", 0xE790),
+        WORD_RULE("posterize", 0xE790),
+        WORD_RULE("threshold", 0xE790),
+        WORD_RULE("invert", 0xE790),
+        WORD_RULE("mode", 0xE790),
+
+        // ====================================================
+        // IMAGE - SIZE AND TRANSFORMATION
+        // ====================================================
+
+        RULE("generative upscale", 0xE71E),
+        RULE("image size", 0xE71E),
+        RULE("canvas size", 0xE71E),
+        RULE("image rotation", 0xE7AD),
+        WORD_RULE("resize", 0xE71E),
+        WORD_RULE("crop", 0xE7A8),
+        WORD_RULE("trim", 0xE7A8),
+        RULE("reveal all", 0xE7B3),
+        WORD_RULE("duplicate", 0xE8C8),
+        RULE("apply image", 0xE9F3),
+        WORD_RULE("calculations", 0xE9F3),
+        WORD_RULE("variables", 0xE9F3),
+        RULE("apply data set", 0xE9F3),
+        WORD_RULE("analysis", 0xE9F3),
+        WORD_RULE("trap", 0xE9F3),
+
+        // ====================================================
+        // LAYER - CREATION
+        // ====================================================
+
+        RULE("new adjustment layer", 0xE710),
+        RULE("new fill layer", 0xE710),
+        RULE("new relight", 0xE710),
+        RULE("new layer based slice", 0xE7C3),
+        RULE("new group from", 0xE8B8),
+        RULE("add adjustment layer", 0xE710),
+        RULE("add layer", 0xE710),
+        RULE("add group", 0xE8B8),
+        WORD_RULE("create", 0xE710),
+        RULE("new layer", 0xE710),
+        RULE("new group", 0xE8B8),
+
+        // ====================================================
+        // LAYER - DUPLICATION / DELETION
+        // ====================================================
+
+        RULE("duplicate layer", 0xE8C8),
+        RULE("duplicate group", 0xE8C8),
+        RULE("delete layer", 0xE74D),
+        RULE("delete group", 0xE74D),
+        RULE("delete mask", 0xE74D),
+        RULE("delete path", 0xE74D),
+        WORD_RULE("duplicate", 0xE8C8),
+        WORD_RULE("delete", 0xE74D),
+        WORD_RULE("remove", 0xE74D),
+
+        // ====================================================
+        // LAYER - NAMING / EXPORT
+        // ====================================================
+
+        WORD_RULE("rename", 0xE8AC),
+        RULE("quick export", 0xEDE1),
+        RULE("export as", 0xEDE1),
+        WORD_RULE("export", 0xEDE1),
+
+        // ====================================================
+        // LAYER - STYLES
+        // ====================================================
+
+        RULE("blending options", 0xE794),
+        RULE("layer style", 0xE794),
+        RULE("drop shadow", 0xE794),
+        RULE("inner shadow", 0xE794),
+        RULE("outer glow", 0xE794),
+        RULE("inner glow", 0xE794),
+        RULE("color overlay", 0xE794),
+        RULE("gradient overlay", 0xE794),
+        RULE("pattern overlay", 0xE794),
+        RULE("clear layer style", 0xE794),
+        RULE("copy layer style", 0xE794),
+        RULE("paste layer style", 0xE794),
+        RULE("scale effects", 0xE794),
+        RULE("global light", 0xE794),
+        WORD_RULE("bevel", 0xE794),
+        WORD_RULE("satin", 0xE794),
+        WORD_RULE("blending", 0xE794),
+
+        // ====================================================
+        // LAYER - MASKS
+        // ====================================================
+
+        RULE("create clipping mask", 0xE71C),
+        RULE("release clipping mask", 0xE71C),
+        RULE("clipping mask", 0xE71C),
+        RULE("vector mask", 0xE71C),
+        RULE("layer mask", 0xE71C),
+        RULE("apply mask", 0xE71C),
+        RULE("disable mask", 0xE71C),
+        RULE("enable mask", 0xE71C),
+        RULE("link mask", 0xE71C),
+        RULE("unlink mask", 0xE71C),
+        RULE("add mask", 0xE71C),
+        WORD_RULE("mask", 0xE71C),
+
+        // ====================================================
+        // LAYER - SMART OBJECTS
+        // ====================================================
+
+        RULE("convert for smart filters", 0xE8A5),
+        RULE("convert to smart object", 0xE8A5),
+        RULE("edit contents", 0xE8A5),
+        RULE("replace contents", 0xE8A5),
+        RULE("export contents", 0xE8A5),
+        RULE("linked smart object", 0xE8A5),
+        RULE("update modified", 0xE8A5),
+        WORD_RULE("relink", 0xE8A5),
+        WORD_RULE("embed", 0xE8A5),
+        WORD_RULE("smart object", 0xE8A5),
+        WORD_RULE("smart filter", 0xE8A5),
+
+        // ====================================================
+        // LAYER - GROUPING
+        // ====================================================
+
+        RULE("ungroup layers", 0xE8B7),
+        WORD_RULE("ungroup", 0xE8B7),
+        RULE("group layers", 0xE8B8),
+        WORD_RULE("group", 0xE8B8),
+
+        // ====================================================
+        // LAYER - VISIBILITY
+        // ====================================================
+
+        RULE("hide layers", 0xED1A),
+        RULE("show layers", 0xE7B3),
+        RULE("show all", 0xE7B3),
+        RULE("hide all", 0xED1A),
+        WORD_RULE("hide", 0xED1A),
+        WORD_RULE("show", 0xE7B3),
+        WORD_RULE("reveal", 0xE7B3),
+
+        // ====================================================
+        // LAYER - ORDER / ARRANGEMENT
+        // ====================================================
+
+        RULE("bring to front", 0xE74A),
+        RULE("bring forward", 0xE74A),
+        RULE("send to back", 0xE74B),
+        RULE("send backward", 0xE74B),
+        RULE("combine shapes", 0xE8CB),
+        WORD_RULE("arrange", 0xE8CB),
+        WORD_RULE("reverse", 0xE8CB),
+
+        // ====================================================
+        // LAYER - LOCKING / LINKING
+        // ====================================================
+
+        RULE("lock transparency", 0xE72E),
+        RULE("lock position", 0xE72E),
+        RULE("lock layers", 0xE72E),
+        RULE("lock image", 0xE72E),
+        WORD_RULE("unlock", 0xE785),
+        WORD_RULE("lock", 0xE72E),
+        RULE("select linked", 0xE71B),
+        WORD_RULE("unlink", 0xE71B),
+        WORD_RULE("link", 0xE71B),
+
+        // ====================================================
+        // LAYER - MERGING
+        // ====================================================
+
+        RULE("merge down", 0xE8E2),
+        RULE("merge visible", 0xE8E2),
+        RULE("merge layers", 0xE8E2),
+        RULE("merge group", 0xE8E2),
+        WORD_RULE("flatten", 0xE8E2),
+        WORD_RULE("merge", 0xE8E2),
+        WORD_RULE("matting", 0xE71C),
+
+        // ====================================================
+        // FILTER
+        // ====================================================
+
+        WORD_RULE("last filter", 0xE71C),
+        RULE("neural filters", 0xE794),
+        RULE("filter gallery", 0xE71D),
+        RULE("adaptive wide angle", 0xE7F4),
+        RULE("camera raw filter", 0xE722),
+        WORD_RULE("camera raw", 0xE722),
+        RULE("ai denoise", 0xE71C),
+        WORD_RULE("denoise", 0xE71C),
+        RULE("ai sharpen", 0xE7A1),
+        RULE("lens correction", 0xE722),
+        WORD_RULE("liquify", 0xE7F4),
+        RULE("vanishing point", 0xE7F4),
+        RULE("blur gallery", 0xEABE),
+        WORD_RULE("sharpen", 0xE7A1),
+        WORD_RULE("pixelate", 0xE8A5),
+        WORD_RULE("render", 0xE714),
+        WORD_RULE("stylize", 0xE794),
+        WORD_RULE("artistic", 0xE71C),
+        RULE("brush strokes", 0xE71C),
+        WORD_RULE("texture", 0xE71C),
+        WORD_RULE("blur", 0xEABE),
+        WORD_RULE("noise", 0xE790),
+        WORD_RULE("filter", 0xE71C),
+        WORD_RULE("effects", 0xE71C),
+
+        // ====================================================
+        // SELECT
+        // ====================================================
+
+        RULE("select and mask", 0xE8B3),
+        RULE("select all layers", 0xE8B3),
+        RULE("select similar", 0xE8B3),
+        RULE("select linked", 0xE8B3),
+        RULE("load selection", 0xE8B3),
+        RULE("save selection", 0xE8B3),
+        RULE("make selection", 0xE8B3),
+        RULE("selection from", 0xE8B3),
+        RULE("load as selection", 0xE8B3),
+        RULE("transform selection", 0xE8B3),
+        WORD_RULE("deselect", 0xE8D7),
+        WORD_RULE("reselect", 0xE8B3),
+        WORD_RULE("inverse", 0xE8AB),
+        WORD_RULE("grow", 0xE8B3),
+        WORD_RULE("similar", 0xE8B3),
+        WORD_RULE("select", 0xE8B3),
+        RULE("refine edge", 0xE71C),
+        RULE("modify selection", 0xE71C),
+        WORD_RULE("feather", 0xE71C),
+        WORD_RULE("expand", 0xE71C),
+        WORD_RULE("contract", 0xE71C),
+        WORD_RULE("border", 0xE71C),
+
+        // ====================================================
+        // VIEW / ZOOM
+        // ====================================================
+
+        RULE("zoom in", 0xE8A3),
+        RULE("zoom out", 0xE71F),
+        RULE("zoom to", 0xE71E),
+        RULE("fit on screen", 0xE71E),
+        RULE("actual pixels", 0xE71E),
+        RULE("print size", 0xE71E),
+        WORD_RULE("zoom", 0xE71E),
+        WORD_RULE("hand", 0xE7C9),
+        WORD_RULE("pan", 0xE7C9),
+
+        // ====================================================
+        // VIEW / GUIDES / GRIDS
+        // ====================================================
+
+        RULE("new guide layout", 0xE8B8),
+        RULE("new guide", 0xE8B8),
+        RULE("clear guides", 0xE8B8),
+        RULE("lock guides", 0xE8B8),
+        WORD_RULE("rulers", 0xE8B8),
+        WORD_RULE("guides", 0xE8B8),
+        WORD_RULE("grid", 0xE8B8),
+        WORD_RULE("snap", 0xE8B8),
+
+        // ====================================================
+        // VIEW / DISPLAY
+        // ====================================================
+
+        WORD_RULE("fullscreen", 0xE740),
+        RULE("full screen", 0xE740),
+        RULE("screen mode", 0xE740),
+        RULE("standard screen", 0xE740),
+        WORD_RULE("extras", 0xE7B3),
+
+        // ====================================================
+        // TYPE / TEXT
+        // ====================================================
+
+        RULE("convert to shape", 0xE8D2),
+        RULE("create work path", 0xE76B),
+        RULE("faux bold", 0xE8D2),
+        RULE("faux italic", 0xE8D2),
+        RULE("all caps", 0xE8D2),
+        RULE("small caps", 0xE8D2),
+        RULE("edit type", 0xE8D2),
+        WORD_RULE("superscript", 0xE8D2),
+        WORD_RULE("subscript", 0xE8D2),
+        WORD_RULE("underline", 0xE8D2),
+        WORD_RULE("strikethrough", 0xE8D2),
+        WORD_RULE("character", 0xE8D2),
+        WORD_RULE("paragraph", 0xE8D2),
+        WORD_RULE("font", 0xE8D2),
+        WORD_RULE("text", 0xE8D2),
+        WORD_RULE("type", 0xE8D2),
+
+        // ====================================================
+        // PATHS / SHAPES
+        // ====================================================
+
+        RULE("fill path", 0xE76B),
+        RULE("stroke path", 0xE76B),
+        RULE("clipping path", 0xE76B),
+        RULE("delete path", 0xE76B),
+        RULE("duplicate path", 0xE76B),
+        RULE("convert point", 0xE76B),
+        WORD_RULE("anchor", 0xE76B),
+        WORD_RULE("subtract", 0xE76B),
+        WORD_RULE("intersect", 0xE76B),
+        WORD_RULE("exclude", 0xE76B),
+        WORD_RULE("vector", 0xE76B),
+        WORD_RULE("path", 0xE76B),
+        WORD_RULE("shape", 0xE76B),
+
+        // ====================================================
+        // COLORS / LABELS
+        // ====================================================
+
+        WORD_RULE("label", 0xE790),
+        WORD_RULE("color", 0xE790),
+        WORD_RULE("red", 0xE790),
+        WORD_RULE("orange", 0xE790),
+        WORD_RULE("yellow", 0xE790),
+        WORD_RULE("green", 0xE790),
+        WORD_RULE("blue", 0xE790),
+        WORD_RULE("violet", 0xE790),
+        WORD_RULE("gray", 0xE790),
+        WORD_RULE("none", 0xE790),
+
+        // ====================================================
+        // WINDOW / PANELS / COMMON
+        // ====================================================
+
+        RULE("panel options", 0xE713),
+        WORD_RULE("thumbnail", 0xE713),
+        WORD_RULE("options", 0xE713),
+        WORD_RULE("edit", 0xE70F),
+
+        RULE("system info", 0xE897),
+        WORD_RULE("about", 0xE897),
+        WORD_RULE("help", 0xE897),
+
+        RULE("send to", 0xE72D),
+        WORD_RULE("share", 0xE72D),
+
+        WORD_RULE("refresh", 0xE72C),
+        WORD_RULE("update", 0xE72C),
+
+        WORD_RULE("more", 0xE712),
+        RULE("...", 0xE712),
+    };
+
+    for (const IconRule& rule : rules) {
+
+        if (ContainsText(
+                text,
+                length,
+                rule.keyword,
+                rule.wholeWord)) {
+
+            return rule.icon;
+        }
+    }
+
+    return 0;
+}
+
+#undef RULE
+#undef WORD_RULE
+
+// ============================================================
+// TEXT POSITION CALCULATION
+// ============================================================
+
+int GetTextWidth(
+    HDC hdc,
+    LPCWSTR text,
+    UINT count,
+    const INT* dx,
+    UINT options
+) {
+
+    if (!hdc || !text || count == 0)
+        return 0;
+
+    if (dx) {
+
+        long long width = 0;
+
+        for (UINT i = 0; i < count; i++) {
+
+            if (options & ETO_PDY)
+                width += dx[i * 2];
+            else
+                width += dx[i];
+        }
+
+        if (width > INT_MAX)
+            width = INT_MAX;
+
+        if (width < INT_MIN)
+            width = INT_MIN;
+
+        return static_cast<int>(width);
+    }
+
+    SIZE size = {};
+
+    if (!GetTextExtentPoint32W(
+            hdc,
+            text,
+            static_cast<int>(count),
+            &size)) {
+
+        return 0;
+    }
+
+    return size.cx;
+}
+
+// ============================================================
+// ICON RENDERING
+// ============================================================
+
+void DrawCommandIcon(
+    HDC hdc,
+    int x,
+    int y,
+    const wchar_t* text,
+    int length,
+    const INT* dx = nullptr,
+    UINT options = 0
+) {
+
+    if (!hdc ||
+        !text ||
+        length < 2 ||
+        g_drawingIcon ||
+        g_menuDepth <= 0) {
+
+        return;
+    }
+
+    if (options & ETO_GLYPH_INDEX)
         return;
 
-    int saved = SaveDC(hdc);
-    if (!saved) return;
+    if (!IsMenuContext(hdc))
+        return;
 
-    COLORREF color = GetTextColor(hdc);
+    // Avoid matching arbitrary large drawing strings.
 
-    TEXTMETRICW tmOrig = {};
-    GetTextMetricsW(hdc, &tmOrig);
+    if (length > 512)
+        return;
 
-    SelectObject(hdc, g_iconFont);
+    wchar_t glyph = GetCommandIcon(text, length);
 
-    TEXTMETRICW tmIcon = {};
-    GetTextMetricsW(hdc, &tmIcon);
+    if (!glyph)
+        return;
+
+    HFONT iconFont = GetIconFont(hdc);
+
+    if (!iconFont)
+        return;
+
+    int savedDC = SaveDC(hdc);
+
+    if (!savedDC)
+        return;
+
+    TEXTMETRICW originalMetrics = {};
+
+    if (!GetTextMetricsW(hdc, &originalMetrics)) {
+        RestoreDC(hdc, savedDC);
+        return;
+    }
+
+    UINT originalAlign = GetTextAlign(hdc);
+
+    if (originalAlign == GDI_ERROR ||
+        (originalAlign & TA_UPDATECP)) {
+
+        RestoreDC(hdc, savedDC);
+        return;
+    }
+
+    // Calculate the actual beginning of the text.
+
+    int textWidth = GetTextWidth(
+        hdc,
+        text,
+        static_cast<UINT>(length),
+        dx,
+        options
+    );
+
+    if (textWidth < 0)
+        textWidth = -textWidth;
+
+    int textLeft = x;
+
+    if ((originalAlign & TA_CENTER) == TA_CENTER) {
+        textLeft -= textWidth / 2;
+    }
+    else if ((originalAlign & TA_RIGHT) == TA_RIGHT) {
+        textLeft -= textWidth;
+    }
+
+    // Determine the original text's vertical position.
+
+    int originalTop = y;
+
+    if ((originalAlign & TA_BASELINE) == TA_BASELINE) {
+        originalTop -= originalMetrics.tmAscent;
+    }
+    else if ((originalAlign & TA_BOTTOM) == TA_BOTTOM) {
+        originalTop -= originalMetrics.tmHeight;
+    }
+
+    // Select icon font.
+
+    if (!SelectObject(hdc, iconFont)) {
+        RestoreDC(hdc, savedDC);
+        return;
+    }
+
+    TEXTMETRICW iconMetrics = {};
+
+    if (!GetTextMetricsW(hdc, &iconMetrics)) {
+        RestoreDC(hdc, savedDC);
+        return;
+    }
+
+    SIZE iconSize = {};
+
+    if (!GetTextExtentPoint32W(
+            hdc,
+            &glyph,
+            1,
+            &iconSize)) {
+
+        RestoreDC(hdc, savedDC);
+        return;
+    }
+
+    if (iconSize.cx <= 0)
+        iconSize.cx = iconMetrics.tmAveCharWidth;
+
+    // DPI-aware spacing.
+
+    UINT dpi = static_cast<UINT>(
+        GetDeviceCaps(hdc, LOGPIXELSY)
+    );
+
+    if (dpi == 0)
+        dpi = 96;
+
+    int gap = Config::ENABLE_DPI_SCALING
+        ? MulDiv(Config::ICON_GAP, dpi, 96)
+        : Config::ICON_GAP;
+
+    // Position icon to the left of the command label.
+
+    int iconX = textLeft - gap - iconSize.cx;
+
+    int iconY = originalTop +
+        (originalMetrics.tmHeight - iconMetrics.tmHeight) / 2;
+
+    // Preserve the menu's existing text color.
+    // This automatically respects disabled menu items.
+
+    COLORREF originalColor = GetTextColor(hdc);
+
+    if (originalColor == CLR_INVALID) {
+        RestoreDC(hdc, savedDC);
+        return;
+    }
 
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, color);
+    SetTextColor(hdc, originalColor);
 
-    int iconX = x - 18;
-    int iconY = y + (tmOrig.tmHeight - tmIcon.tmHeight) / 2;
+    // Use predictable alignment for the icon itself.
 
-    g_drawingIcon = true;
-    TextOutW_Original(hdc, iconX, iconY, &glyph, 1);
-    g_drawingIcon = false;
+    SetTextAlign(hdc, TA_LEFT | TA_TOP);
 
-    RestoreDC(hdc, saved);
+    // Do not inherit additional character spacing.
+
+    SetTextCharacterExtra(hdc, 0);
+
+    {
+        DrawingGuard guard;
+
+        if (TextOutW_Original) {
+            TextOutW_Original(
+                hdc,
+                iconX,
+                iconY,
+                &glyph,
+                1
+            );
+        }
+    }
+
+    // Restore every modified GDI property.
+
+    RestoreDC(hdc, savedDC);
 }
 
-BOOL WINAPI TextOutW_Hook(HDC hdc, int x, int y, LPCWSTR text, int count) {
-    if (!g_drawingIcon && text && count > 0)
-        DrawCommandIcon(hdc, x, y, text, count);
-    return TextOutW_Original(hdc, x, y, text, count);
+// ============================================================
+// TEXTOUT HOOK
+// ============================================================
+
+BOOL WINAPI TextOutW_Hook(
+    HDC hdc,
+    int x,
+    int y,
+    LPCWSTR text,
+    int count
+) {
+
+    if (!TextOutW_Original)
+        return FALSE;
+
+    TextHookGuard guard;
+
+    if (Config::ENABLE_TEXT_OUT &&
+        guard.outer &&
+        !g_drawingIcon &&
+        text &&
+        count > 0) {
+
+        DrawCommandIcon(
+            hdc,
+            x,
+            y,
+            text,
+            count
+        );
+    }
+
+    return TextOutW_Original(
+        hdc,
+        x,
+        y,
+        text,
+        count
+    );
 }
 
-BOOL WINAPI ExtTextOutW_Hook(HDC hdc, int x, int y, UINT options, const RECT* rect,
-                             LPCWSTR text, UINT count, const INT* dx) {
-    if (!g_drawingIcon && text && count > 0 && !(options & ETO_GLYPH_INDEX))
-        DrawCommandIcon(hdc, x, y, text, (int)count);
-    return ExtTextOutW_Original(hdc, x, y, options, rect, text, count, dx);
+// ============================================================
+// EXTTEXTOUT HOOK
+// ============================================================
+
+BOOL WINAPI ExtTextOutW_Hook(
+    HDC hdc,
+    int x,
+    int y,
+    UINT options,
+    const RECT* rect,
+    LPCWSTR text,
+    UINT count,
+    const INT* dx
+) {
+
+    if (!ExtTextOutW_Original)
+        return FALSE;
+
+    TextHookGuard guard;
+
+    if (Config::ENABLE_EXT_TEXT_OUT &&
+        guard.outer &&
+        !g_drawingIcon &&
+        text &&
+        count > 0 &&
+        !(options & ETO_GLYPH_INDEX)) {
+
+        if (count <= 512) {
+
+            DrawCommandIcon(
+                hdc,
+                x,
+                y,
+                text,
+                static_cast<int>(count),
+                dx,
+                options
+            );
+        }
+    }
+
+    return ExtTextOutW_Original(
+        hdc,
+        x,
+        y,
+        options,
+        rect,
+        text,
+        count,
+        dx
+    );
 }
 
-BOOL WINAPI TrackPopupMenu_Hook(HMENU menu, UINT flags, int x, int y, int reserved, HWND hwnd, const RECT* rect) {
-    g_menuDepth++;
-    BOOL r = TrackPopupMenu_Original(menu, flags, x, y, reserved, hwnd, rect);
-    g_menuDepth--;
-    return r;
+// ============================================================
+// TRACKPOPUPMENU HOOK
+// ============================================================
+
+BOOL WINAPI TrackPopupMenu_Hook(
+    HMENU menu,
+    UINT flags,
+    int x,
+    int y,
+    int reserved,
+    HWND hwnd,
+    const RECT* rect
+) {
+
+    if (!TrackPopupMenu_Original)
+        return FALSE;
+
+    MenuDepthGuard guard;
+
+    return TrackPopupMenu_Original(
+        menu,
+        flags,
+        x,
+        y,
+        reserved,
+        hwnd,
+        rect
+    );
 }
 
-BOOL WINAPI TrackPopupMenuEx_Hook(HMENU menu, UINT flags, int x, int y, HWND hwnd, LPTPMPARAMS params) {
-    g_menuDepth++;
-    BOOL r = TrackPopupMenuEx_Original(menu, flags, x, y, hwnd, params);
-    g_menuDepth--;
-    return r;
+// ============================================================
+// TRACKPOPUPMENUEX HOOK
+// ============================================================
+
+BOOL WINAPI TrackPopupMenuEx_Hook(
+    HMENU menu,
+    UINT flags,
+    int x,
+    int y,
+    HWND hwnd,
+    LPTPMPARAMS params
+) {
+
+    if (!TrackPopupMenuEx_Original)
+        return FALSE;
+
+    MenuDepthGuard guard;
+
+    return TrackPopupMenuEx_Original(
+        menu,
+        flags,
+        x,
+        y,
+        hwnd,
+        params
+    );
 }
+
+// ============================================================
+// WINDHAWK INITIALIZATION
+// ============================================================
 
 BOOL Wh_ModInit() {
-    bool ok = true;
 
-    if (!WindhawkUtils::SetFunctionHook(TrackPopupMenu,   TrackPopupMenu_Hook,   &TrackPopupMenu_Original))   ok = false;
-    if (!WindhawkUtils::SetFunctionHook(TrackPopupMenuEx, TrackPopupMenuEx_Hook, &TrackPopupMenuEx_Original)) ok = false;
-    if (!WindhawkUtils::SetFunctionHook(TextOutW,         TextOutW_Hook,         &TextOutW_Original))         ok = false;
-    if (!WindhawkUtils::SetFunctionHook(ExtTextOutW,      ExtTextOutW_Hook,      &ExtTextOutW_Original))      ok = false;
+    bool success = true;
 
-    return ok ? TRUE : FALSE;
+    Wh_Log(L"Photoshop Context Menu Icons v2.0.0 initializing");
+
+    if (!WindhawkUtils::SetFunctionHook(
+            TrackPopupMenu,
+            TrackPopupMenu_Hook,
+            &TrackPopupMenu_Original)) {
+
+        Wh_Log(L"Failed to hook TrackPopupMenu");
+        success = false;
+    }
+
+    if (!WindhawkUtils::SetFunctionHook(
+            TrackPopupMenuEx,
+            TrackPopupMenuEx_Hook,
+            &TrackPopupMenuEx_Original)) {
+
+        Wh_Log(L"Failed to hook TrackPopupMenuEx");
+        success = false;
+    }
+
+    if (!WindhawkUtils::SetFunctionHook(
+            TextOutW,
+            TextOutW_Hook,
+            &TextOutW_Original)) {
+
+        Wh_Log(L"Failed to hook TextOutW");
+        success = false;
+    }
+
+    if (!WindhawkUtils::SetFunctionHook(
+            ExtTextOutW,
+            ExtTextOutW_Hook,
+            &ExtTextOutW_Original)) {
+
+        Wh_Log(L"Failed to hook ExtTextOutW");
+        success = false;
+    }
+
+    if (!success) {
+        Wh_Log(L"One or more hooks failed to initialize");
+        return FALSE;
+    }
+
+    Wh_Log(L"Photoshop Context Menu Icons initialized successfully");
+
+    return TRUE;
 }
 
+// ============================================================
+// WINDHAWK SHUTDOWN
+// ============================================================
+
 void Wh_ModUninit() {
-    if (g_iconFont) {
-        DeleteObject(g_iconFont);
-        g_iconFont = nullptr;
-    }
+
+    Wh_Log(L"Photoshop Context Menu Icons shutting down");
+
+    DestroyIconFonts();
+
+    Wh_Log(L"Photoshop Context Menu Icons stopped");
 }
